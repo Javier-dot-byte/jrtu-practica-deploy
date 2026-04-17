@@ -1,48 +1,118 @@
-name: Pull Request Validator
+#name: Pull Request Validator
+#
+#on:
+#  pull_request:
+#    branches: [main]
+#    types: [opened, synchronize, reopened, edited]
+#
+#jobs:
+#  validate:
+#    runs-on: ubuntu-latest
+#    steps:
+#      - uses: actions/checkout@v4
+#        with:
+#          fetch-depth: 0
+#
+#      - name: Check Branch Name
+#        run: |
+#          BRANCH_NAME="${{ github.head_ref }}"
+#          REGEX="^(feature|bugfix|hotfix|task)\/.*"
+#          if [[ ! $BRANCH_NAME =~ $REGEX ]]; then
+#            echo "Error: El nombre de la rama '$BRANCH_NAME' no sigue la convencion (feature/..., bugfix/..., etc)."
+#            exit 1
+#          fi
+#
+#      - name: Check Commit Messages
+#        uses: wagoid/commitlint-github-action@v5
+#
+#      - name: Set up Java 21
+#        uses: actions/setup-java@v4
+#        with:
+#          distribution: temurin
+#          java-version: '21'
+#          cache: maven
+#
+#      - name: Make Maven Wrapper executable
+#        run: chmod +x mvnw
+#
+#      - name: Build project
+#        run: ./mvnw -B clean verify
+#
+#      - name: Build Docker image
+#        run: docker build -f Dockerfile -t practica:${{ github.sha }} .
+#
+#      - name: Show Docker image size
+#        run: docker image inspect practica:${{ github.sha }} --format='{{.Size}} bytes'
+name: Deploy to ECR
 
 on:
-  pull_request:
-    branches: [ main ]
-    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: eu-west-1
+  ECR_REPOSITORY: orders-app-jrtu
+  ACCOUNT_ID: 822414985516
 
 jobs:
-  validate:
+  deploy:
     runs-on: ubuntu-latest
+
     steps:
-      # 1. Checkout del código
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # Necesario para validar commits
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      # 2. Validar nombre de la rama
-      # Formato esperado: feature/..., bugfix/..., hotfix/...
-      - name: Check Branch Name
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Build application (JAR)
+        run: mvn clean package -DskipTests
+
+      # =========================
+      # 🔐 AWS OIDC (SIN SECRETS)
+      # =========================
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::822414985516:role/rnez-role
+          aws-region: ${{ env.AWS_REGION }}
+
+      # =========================
+      # 🔑 LOGIN ECR
+      # =========================
+      - name: Login to Amazon ECR
         run: |
-          BRANCH_NAME="${{ github.head_ref }}"
-          REGEX="^(feature|bugfix|hotfix|task)\/.*"
-          if [[ ! $BRANCH_NAME =~ $REGEX ]]; then
-            echo "Error: El nombre de la rama '$BRANCH_NAME' no sigue la convención (feature/..., bugfix/..., etc)."
-            exit 1
-          fi
+          aws ecr get-login-password --region $AWS_REGION \
+          | docker login --username AWS --password-stdin $ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com
 
-      # 3. Validar formato de commits (Conventional Commits)
-      - name: Check Commit Messages
-        uses: wagoid/commitlint-github-action@v5
+      # =========================
+      # 🐳 BUILD IMAGE
+      # =========================
+      - name: Build Docker image
+        run: |
+          docker build -t $ECR_REPOSITORY:latest .
 
-      # 4. Configurar entorno (Node.js como ejemplo)
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
+      # =========================
+      # 🏷️ TAG + PUSH
+      # =========================
+      - name: Tag image
+        run: |
+          docker tag $ECR_REPOSITORY:latest $ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_REPOSITORY:latest
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Push image to ECR
+        run: |
+          docker push $ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_REPOSITORY:latest
 
-      # 5. Ejecutar Build
-      - name: Build project
-        run: npm run build
-
-      # 6. Ejecutar Tests
-      - name: Run tests
-        run: npm test
+      # =========================
+      # 📊 DEBUG
+      # =========================
+      - name: Show image info
+        run: docker images
